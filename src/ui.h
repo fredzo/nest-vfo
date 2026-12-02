@@ -1,0 +1,56 @@
+#ifndef NEST_UI_H
+#define NEST_UI_H
+
+#include "vfo.h"
+
+#define UI_LONG_PRESS_MS 1000
+#define UI_NETWORK_MAX 12
+#define UI_SLEEP_COUNT 7
+#define UI_BRIGHTNESS_COUNT 5
+
+typedef enum {
+    UI_VFO, UI_SETTINGS, UI_DISPLAY, UI_SLEEP, UI_BRIGHTNESS, UI_NETWORK,
+    UI_WIFI_LIST, UI_PASSWORD, UI_BUSY, UI_INFO, UI_REBOOT, UI_MESSAGE
+} UiScreen;
+
+enum {
+    UI_REDRAW = 1, UI_SAVE_VFO = 2, UI_SAVE_SETTINGS = 4, UI_LIGHT = 8,
+    UI_SCAN = 16, UI_CONNECT = 32, UI_REFRESH = 64, UI_RESTART = 128,
+    UI_CANCEL = 256
+};
+
+typedef struct {
+    char name[33];
+    char service[128];
+    int secured;
+} UiNetwork;
+
+typedef struct {
+    UiScreen screen;
+    unsigned selected, sleep_index, brightness_index;
+    int asleep, pressed, long_handled, wake_press;
+    int64_t last_activity, pressed_at, wake_ring_until, ring_remainder;
+    UiNetwork networks[UI_NETWORK_MAX];
+    unsigned network_count, network_selected;
+    char password[64];
+    unsigned password_length;
+    char ssid[33], address[40], hostname[40], kernel[40], message[80];
+} Ui;
+
+extern const unsigned ui_sleep_seconds[UI_SLEEP_COUNT];
+extern const unsigned ui_brightness[UI_BRIGHTNESS_COUNT];
+
+void ui_init(Ui *ui, int64_t now);
+int ui_restore(Ui *ui, unsigned seconds, unsigned brightness);
+unsigned ui_turn(Ui *ui, Vfo *vfo, int32_t counts, int64_t now);
+unsigned ui_button(Ui *ui, Vfo *vfo, int value, int64_t now);
+unsigned ui_tick(Ui *ui, int64_t now);
+void ui_drop_input(Ui *ui, Vfo *vfo);
+void ui_clear_password(Ui *ui);
+void ui_message(Ui *ui, const char *message);
+unsigned ui_item_count(const Ui *ui);
+const char *ui_title(const Ui *ui);
+void ui_item_text(const Ui *ui, unsigned index, char text[40]);
+void ui_render(const Ui *ui, const Vfo *vfo, uint32_t *pixels);
+
+#endif

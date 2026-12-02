@@ -1,0 +1,4 @@
+check process nest-vfo with pidfile /var/run/nest-vfo/pid
+  start program = "/etc/init.d/nest-vfo start" with timeout 10 seconds
+  stop program = "/etc/init.d/nest-vfo stop" with timeout 12 seconds
+  if 5 restarts within 20 cycles then unmonitor

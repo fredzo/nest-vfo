@@ -1,0 +1,48 @@
+#!/bin/sh
+set -eu
+app=/media/scratch/.nest-vfo/nest-vfo
+run=/var/run/nest-vfo
+pidfile=$run/pid
+
+running() {
+    [ -r "$pidfile" ] || return 1
+    read -r pid < "$pidfile"
+    case "$pid" in ''|*[!0-9]*) return 1;; esac
+    case "$(readlink "/proc/$pid/exe" 2>/dev/null)" in
+        "$app"|"$app (deleted)") kill -0 "$pid" 2>/dev/null;;
+        *) return 1;;
+    esac
+}
+
+case "${1:-}" in
+    start)
+        if running; then exit 0; fi
+        mkdir -p "$run" /media/user-config/nest-vfo
+        chmod 700 "$run" /media/user-config/nest-vfo
+        rm -f "$pidfile"
+        start-stop-daemon -S -b -m -p "$pidfile" -x "$app" > "$run/log" 2>&1
+        sleep 1
+        if ! running; then
+            cat "$run/log" >&2
+            echo "nest-vfo: failed to start" >&2
+            exit 1
+        fi
+        ;;
+    stop)
+        if running; then
+            kill "$pid"
+            for _ in 1 2 3 4 5 6 7 8; do
+                if ! running; then break; fi
+                sleep 1
+            done
+            if running; then
+                echo "nest-vfo: forcing stop after timeout" >&2
+                kill -9 "$pid"
+            fi
+        fi
+        rm -f "$pidfile"
+        ;;
+    restart) "$0" stop; "$0" start;;
+    status) running;;
+    *) echo "Usage: $0 {start|stop|restart|status}" >&2; exit 2;;
+esac
