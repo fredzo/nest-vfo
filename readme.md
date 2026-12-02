@@ -71,16 +71,14 @@ Requirements:
   [unfr0zen](https://github.com/unfr0zen/unfr0zen), reachable through root SSH.
 - Python **3.14**, the tested version.
 - GCC on `PATH` for host tests and previews, such as MSYS2 UCRT64.
-- RTK for the commands below; outside this environment, simply remove
-  the `rtk proxy` prefix.
 
 From the project root, in PowerShell:
 
 ```powershell
-rtk proxy python -m venv .venv
-rtk proxy .\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
-rtk proxy .\.venv\Scripts\python.exe tools\build.py test
-rtk proxy .\.venv\Scripts\python.exe tools\build.py preview
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.\.venv\Scripts\python.exe tools\build.py test
+.\.venv\Scripts\python.exe tools\build.py preview
 ```
 
 If GCC is not already available, add its directory to `PATH`, for example:
@@ -100,8 +98,8 @@ Enter **your** device address and **your** verified fingerprint:
 ```powershell
 $Nest = "192.168.1.50"
 $Fingerprint = "SHA256:REPLACE_WITH_VERIFIED_FINGERPRINT"
-rtk proxy .\.venv\Scripts\python.exe tools\deploy.py prepare --host $Nest --fingerprint $Fingerprint
-rtk proxy .\.venv\Scripts\python.exe tools\build.py arm
+.\.venv\Scripts\python.exe tools\deploy.py prepare --host $Nest --fingerprint $Fingerprint
+.\.venv\Scripts\python.exe tools\build.py arm
 ```
 
 The root password is requested in your local terminal and is not saved
@@ -113,7 +111,7 @@ before using it. The Nest's public host key is located at
 into a local file, then calculate its fingerprint:
 
 ```powershell
-rtk proxy ssh-keygen -lf .\nest-host-key.pub -E sha256
+ssh-keygen -lf .\nest-host-key.pub -E sha256
 ```
 
 Do not trust a fingerprint obtained only from an unverified first SSH connection.
@@ -126,9 +124,9 @@ without replacing glibc or libdbus.
 ## Deploying
 
 ```powershell
-rtk proxy .\.venv\Scripts\python.exe tools\deploy.py install --host $Nest --fingerprint $Fingerprint
-rtk proxy .\.venv\Scripts\python.exe tools\deploy.py status --host $Nest --fingerprint $Fingerprint
-rtk proxy .\.venv\Scripts\python.exe tools\deploy.py capture --host $Nest --fingerprint $Fingerprint
+.\.venv\Scripts\python.exe tools\deploy.py install --host $Nest --fingerprint $Fingerprint
+.\.venv\Scripts\python.exe tools\deploy.py status --host $Nest --fingerprint $Fingerprint
+.\.venv\Scripts\python.exe tools\deploy.py capture --host $Nest --fingerprint $Fingerprint
 ```
 
 Installation:
@@ -150,7 +148,7 @@ directly over SSH; the Nest does not need SFTP.
 ### Restoring the original application
 
 ```powershell
-rtk proxy .\.venv\Scripts\python.exe tools\deploy.py restore --host $Nest --fingerprint $Fingerprint
+.\.venv\Scripts\python.exe tools\deploy.py restore --host $Nest --fingerprint $Fingerprint
 ```
 
 This command stops the VFO and restores the backed-up configurations.
