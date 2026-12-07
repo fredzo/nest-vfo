@@ -14,9 +14,9 @@ The rooting/platform reference is
 application and original settings screens; it does not reuse the proprietary
 thermostat UI.
 
-Radio communication is a future stage. There is currently no CAT connection,
-receiver feedback, PTT, or transmission. The UI explicitly reports that the radio
-is not connected.
+The Nest has a TCI WebSocket client for VFO frequency and receiver S-meter.
+There is no direct CAT connection, PTT, or transmission. The neighboring ESP32
+server provides a simulated radio; real radio communication requires driver support.
 
 ## Source map
 
@@ -27,7 +27,9 @@ is not connected.
 | `src/render.c` | Original circular UI, cached backgrounds, glyph drawing and supersampled rendering |
 | `src/main.c` | Linux framebuffer/evdev integration, event loop, backlight, persistence, status, signals and confirmed reboot; host preview entry points |
 | `src/wifi.h`, `src/wifi.c` | Native asynchronous ConnMan D-Bus client and passphrase agent |
+| `src/tci.h`, `src/tci.c` | Nonblocking WebSocket TCI connection, frequency synchronization and S-meter |
 | `tests/test_vfo.c` | Host tests for tuning and the UI state machine |
+| `tests/test_tci.py`, `tests/tci_driver.c` | Live local WebSocket/TCI simulator and protocol integration tests |
 | `tools/build.py` | Font generation, host tests/previews and ARM cross-compilation |
 | `tools/deploy.py` | Host-key-pinned SSH, build preparation, uploads, installation, status, capture and restoration |
 | `device/` | Init service, Monit supervision, installer and restoration script |
@@ -59,7 +61,10 @@ The application draws into the hidden page and presents it with
 
 Rendering happens at 960 x 960 before downsampling to 480 x 480. Both VFO and menu
 backgrounds are cached. Dynamic frames are rendered only when the UI changes,
-with a 33 ms minimum frame interval.
+with a 20 ms minimum frame interval. On the VFO screen, the renderer compares
+the displayed state with the previous frame and redraws, downsamples and copies
+only changed rectangles. With double buffering, each back-page update also
+replays the previous frame's rectangles. Menus and sleep use full frames.
 
 The backlight is controlled through
 `/sys/class/backlight/1-0063/brightness`, whose maximum is 2047.
@@ -93,7 +98,7 @@ The default is 30 s.
 
 Settings contain Display, Wi-Fi, System info, Restart and Back to VFO.
 Display contains inactivity timeout and brightness. System info displays the
-host name, kernel release, platform and the actual absence of a radio connection.
+host name, kernel release, platform and TCI state.
 Restart defaults to Cancel and requires explicitly selecting Yes; the application
 saves state, synchronizes storage and requests a kernel reboot.
 
@@ -121,6 +126,54 @@ and an assigned IPv4 address.
 Switching Wi-Fi can interrupt SSH and change the IP address. The Nest UI remains
 available independently of SSH.
 
+## TCI client
+
+The optional endpoint is configured as an IPv4 address and TCP port in
+`/media/user-config/nest-vfo/tci`; absent file means disabled. The deployment
+tool can configure or disable the endpoint and restart the service. It never
+changes the ESP32 project or its Wi-Fi credentials. The connection is plain
+WebSocket at `/`, without TLS or authentication; it requires a trusted network.
+
+The client uses nonblocking sockets in the main loop, verifies the WebSocket
+upgrade and accept hash, masks client frames, handles fragmented text and
+ping/pong, and bounds input/output buffers. It dynamically loads the Nest's
+existing libcrypto for SHA-1 in the WebSocket handshake. Failed connections and
+protocol errors are logged and retried. A five-second initial frequency timeout
+prevents reporting an unresponsive WebSocket endpoint as a functioning radio.
+
+TCI commands target TRX 0 / VFO A: `vfo:0,0;` requests frequency,
+`vfo:0,0,<Hz>;` changes it, and `rx_smeter:0,0;` requests the S-meter.
+The client also requests sensor notifications using
+`rx_sensors_enable:true,30;`. It only accepts well-formed, finite values for
+the selected TRX/VFO and frequencies in the existing VFO range. TCI 2.1
+`rx_sensors:0,<dBm>;` is displayed in dBm and takes precedence over legacy
+`rx_smeter`. Since TCI 2.1 reports changes only, the last sensor value remains
+until disconnection and may become outdated if its source stops reporting.
+Legacy readings have no assumed unit and expire after 3.5 seconds.
+The ring maps -127 to -13 dBm (S9 = -73 dBm, 6 dB per S-unit) with one waterfall
+color per graduation interval (dark blue, yellow, orange, red; no green), S2/S4/S6-S9
+and +10..+60 marks, eased rise with VU-style 30 dB/s decay, and a violet 5-second
+peak-hold marker.
+It is inactive when no dBm reading is available. The TCI socket is part of the
+main `poll()` set, so sensor and frequency notifications are handled on arrival.
+Once connected, the client disables Wi-Fi power save (`iw dev wlan0 set
+power_save off`) because it batches incoming frames on DTIM beacons.
+
+The radio's first valid frequency is authoritative on every connection.
+Changes made while offline or waiting for that value are not sent later.
+While connected, every tuning step is sent in order without waiting for
+confirmation. The last frequency is queried after movement and must be
+confirmed. Output overflow or confirmation timeout disconnects and starts a
+fresh synchronization. Incoming frequency changes
+update the display and persisted state without waking a sleeping screen.
+TCI online indicates a synchronized server, not proof of a physical radio.
+
+Reference specification: `spec/TCI Protocol 2.1.pdf` (Expert Electronics, from
+https://github.com/ExpertSDR3/TCI, MIT license in `spec/TCI-LICENSE`). In TCI 2.1,
+`RX_SMETER` is a TCI 1.x meter listed as replaced by `RX_SENSORS` /
+`RX_CHANNEL_SENSORS` (pushed after `RX_SENSORS_ENABLE`, levels in dBm as integers);
+a 2.1-only server may ignore `rx_smeter:0,0;`.
+
 ## State, runtime and boot
 
 | Location on the Nest | Contents |
@@ -128,6 +181,7 @@ available independently of SSH.
 | `/media/scratch/.nest-vfo/` | Executable, deployment scripts, font license and original startup backups |
 | `/media/user-config/nest-vfo/state` | `frequency_hz step_index`; backward-compatible with the first prototype |
 | `/media/user-config/nest-vfo/settings` | `sleep_seconds brightness`; separate from tuning state |
+| `/media/user-config/nest-vfo/tci` | Optional `IPv4 port` TCI endpoint |
 | `/var/run/nest-vfo/` | PID, log and status JSON |
 | `/etc/init.d/nest-vfo` | Start/stop/restart/status service |
 | `/etc/monit.d/nest-vfo.monitrc` | Process supervision |
@@ -161,6 +215,11 @@ Host tests cover frequency bounds, ring accumulation, reversal, steps, sleep
 thresholds, disabled sleep, wake consumption, long-press suppression, settings
 validation and password-buffer lifetime. Host previews exercise the renderer.
 ARM builds use `-Wall -Wextra -Werror`.
+Linux integration tests run a local simulated WebSocket server and exercise
+handshake validation, masked frames, fragmentation, ping/pong, frequency
+updates, write confirmation, timeout, reconnection and S-meter staleness.
+The ESP32 simulated radio has also been tested with the Nest: sensor display,
+ring-to-server frequency changes and server-to-Nest updates.
 
 Device validation exercised the framebuffer, actual backlight off/on, evdev
 event injection through the device's input path, long-press menus, setting changes
@@ -172,4 +231,5 @@ was confirmed for the original VFO prototype.
 
 A change to a different Wi-Fi network with a newly entered passphrase and the
 new menu's confirmed reboot still need end-to-end user validation. The restoration
-script exists but has not been executed. No radio protocol has been selected.
+script exists but has not been executed. TCI interoperability with a real radio
+has not yet been verified.

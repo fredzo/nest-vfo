@@ -1,5 +1,6 @@
 #include "ui.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -17,6 +18,7 @@ void ui_init(Ui *ui, int64_t now) {
     *ui = (Ui){.sleep_index = 2, .brightness_index = 2, .last_activity = now};
     snprintf(ui->ssid, sizeof ui->ssid, "Not connected");
     snprintf(ui->address, sizeof ui->address, "No IPv4 address");
+    snprintf(ui->tci_status, sizeof ui->tci_status, "DISABLED");
 }
 
 int ui_restore(Ui *ui, unsigned seconds, unsigned brightness) {
@@ -280,7 +282,56 @@ unsigned ui_tick(Ui *ui, int64_t now) {
         ui->ring_remainder = 0;
         return UI_REDRAW | UI_LIGHT;
     }
-    return 0;
+    unsigned actions = 0;
+    if (ui->meter_display != ui->meter) {
+        double elapsed = (double)(now - ui->meter_display_at);
+        if (ui->asleep || ui->screen != UI_VFO || !ui->meter_valid || !ui->meter_dbm)
+            ui->meter_display = ui->meter;
+        else if (ui->meter_display < ui->meter)
+            ui->meter_display += (ui->meter - ui->meter_display) * (1 - exp(-elapsed / UI_METER_RISE_MS));
+        else
+            ui->meter_display = fmax(ui->meter, ui->meter_display - elapsed * UI_METER_FALL_DB_S / 1000);
+        if (fabs(ui->meter_display - ui->meter) < 0.25)
+            ui->meter_display = ui->meter;
+        actions |= UI_REDRAW;
+    }
+    ui->meter_display_at = now;
+    if (ui->meter_peak_valid && ui->meter_peak > ui->meter && now - ui->meter_peak_at >= UI_PEAK_HOLD_MS) {
+        ui->meter_peak = ui->meter;
+        ui->meter_peak_at = now;
+        actions |= UI_REDRAW;
+    }
+    return actions;
+}
+
+void ui_meter(Ui *ui, int valid, int dbm, double value, int64_t now) {
+    if (!ui->meter_valid || !ui->meter_dbm) {
+        ui->meter_display = value;
+        ui->meter_display_at = now;
+    }
+    ui->meter_valid = valid;
+    ui->meter_dbm = dbm;
+    ui->meter = value;
+    if (!valid || !dbm) {
+        ui->meter_peak_valid = 0;
+        return;
+    }
+    if (!ui->meter_peak_valid || value >= ui->meter_peak || now - ui->meter_peak_at >= UI_PEAK_HOLD_MS) {
+        ui->meter_peak_valid = 1;
+        ui->meter_peak = value;
+        ui->meter_peak_at = now;
+    }
+}
+
+void ui_signal_text(double dbm, char text[12]) {
+    dbm = round(dbm * 10) / 10;
+    double over = dbm + 73;
+    if (over >= 10) {
+        snprintf(text, 12, "S9+%d", over >= 990 ? 990 : (int)(over / 10) * 10);
+        return;
+    }
+    int s = dbm + 127 < 6 ? 1 : dbm + 127 >= 54 ? 9 : (int)((dbm + 127) / 6);
+    snprintf(text, 12, "S%c", '0' + s);
 }
 
 void ui_drop_input(Ui *ui, Vfo *vfo) {

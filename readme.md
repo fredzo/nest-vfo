@@ -7,9 +7,10 @@ meet a standalone VFO built as the first step toward controlling real radios.
 
 ![VFO running on the actual Nest](assets/vfo.png)
 
-**Today:** a working interface and local controls.
-**Next:** connect the displayed frequency to a real radio.
-No CAT, PTT, or transmission yet.
+**Today:** local controls and a TCI client for frequency and S-meter.
+The ESP32 TCI server can provide a simulated radio; real radio control depends
+on its radio drivers. No CAT, PTT, or transmission is implemented in this Nest
+application.
 
 > Use a device dedicated to the VFO. This project replaces the thermostat
 > interface and must not be used to control heating or cooling.
@@ -63,6 +64,51 @@ Visible open and WPA/WPA2-PSK networks are supported, with up to
 are not supported. Switching networks can disconnect SSH; check the new IP
 on the Nest afterward.
 
+### TCI radio connection
+
+The client uses a plain WebSocket connection to the server's `/` path.
+TCI is disabled until an IPv4 address and TCP port are configured; the ESP32
+project currently defaults to port `40001`. After deploying the updated VFO:
+
+```powershell
+.\.venv\Scripts\python.exe tools\deploy.py configure-tci --host $Nest --fingerprint $Fingerprint --tci-host 192.168.1.50 --tci-port 40001
+```
+
+Replace the example address with the ESP32's actual IPv4 address. This saves
+the endpoint on the Nest and restarts the VFO. To disable the client:
+
+```powershell
+.\.venv\Scripts\python.exe tools\deploy.py disable-tci --host $Nest --fingerprint $Fingerprint
+```
+
+The screen shows TCI status and the latest `rx_sensors` level in dBm, or `--`
+if unavailable. TCI 2.1 sensors report changes only, so the last reading remains
+visible until disconnection and may be outdated if the source stops reporting.
+The graduated ring maps -127 to -13 dBm with S2/S4/S6-S9 and +10 to +60 dB marks.
+Each graduation interval has its own waterfall color, from dark blue for weak
+signals through yellow and orange to red for strong ones. The ring rises with a
+short ease and falls gradually like an LED VU meter. The current S-unit and a
+5-second peak hold are shown below the dBm value, and a violet marker shows the
+peak on the ring. It is inactive without a dBm reading. The frequency digit for
+the current step is underlined.
+In `TCI ONLINE`, only `ONLINE` is green; `OFFLINE` and `ERROR` are red. Once TCI connects, Wi-Fi
+power save is turned off for low latency, which uses more battery off the base.
+Legacy `rx_smeter` is also supported, without an assumed unit, and expires after
+3.5 seconds. The client uses TRX 0 / VFO A, requests `vfo:0,0;` and
+`rx_smeter:0,0;`, and enables receiver sensor notifications.
+Local ring changes send `vfo:0,0,<frequency>;` only after a
+valid frequency has been received. The radio's frequency wins at connection
+and reconnection; offline changes are never replayed. Each tuning step is sent
+without waiting for a previous confirmation; the final frequency is checked
+after movement. A missing confirmation or output overflow causes reconnection
+and resynchronization.
+
+`TCI ONLINE` means the server supplied a valid VFO frequency, not that a
+physical radio is confirmed connected. WebSocket traffic has no encryption or
+authentication: use a trusted network. The ESP32's simulated radio is not proof
+of interoperability with a physical radio. Frequency synchronization in both
+directions and S-meter display have been tested with the ESP32 simulator.
+
 ## Building on Windows
 
 Requirements:
@@ -90,6 +136,13 @@ $env:Path = "D:\msys64\ucrt64\bin;" + $env:Path
 Previews are generated as `build\preview.png` and `build\settings.png`.
 Pillow generates glyphs from Roboto Mono; Zig is installed through
 `requirements-dev.txt`, so no separate ARM toolchain is needed.
+
+For the live WebSocket simulator tests, run the following in a Linux environment
+with Python 3, GCC and libcrypto available (for example Ubuntu under WSL):
+
+```bash
+python3 -m unittest discover -s tests -p test_tci.py -v
+```
 
 ### Preparing the target and building the ARM binary
 
@@ -158,7 +211,8 @@ Reboot the Nest afterward to return to the thermostat application.
 ## Under the hood
 
 A C application, Linux framebuffer, evdev input, a menu state machine and
-ConnMan D-Bus. No browser or GUI framework running on the thermostat.
+ConnMan D-Bus. A nonblocking WebSocket client handles the TCI subset.
+No browser or GUI framework running on the thermostat.
 
 - Source: [src/](src/)
 - Tests: [tests/test_vfo.c](tests/test_vfo.c)

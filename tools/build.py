@@ -88,7 +88,12 @@ def main():
         if not compiler:
             raise RuntimeError("gcc required for host tests")
         executable = BUILD / ("test-vfo.exe" if sys.platform == "win32" else "test-vfo")
-        run(compiler, *common, "src/vfo.c", "src/ui.c", "tests/test_vfo.c", "-o", str(executable))
+        run(compiler, *common, "src/vfo.c", "src/ui.c", "tests/test_vfo.c", "-o", str(executable), "-lm")
+        run(str(executable))
+        generate_font()
+        executable = BUILD / ("test-render.exe" if sys.platform == "win32" else "test-render")
+        run(compiler, *common, "src/vfo.c", "src/ui.c", "src/render.c", "tests/test_render.c",
+            "-o", str(executable), "-lm")
         run(str(executable))
         return
     generate_font()
@@ -97,8 +102,8 @@ def main():
         headers, library = dbus_headers()
         # The Nest's glibc 2.22 loader crashes with eager PLT binding.
         run(sys.executable, "-m", "ziglang", "cc", "-target", "arm-linux-gnueabihf.2.19",
-            "-mcpu=generic+v7a", "-DVFO_DEVICE", *common, f"-I{headers}", *sources, "src/wifi.c",
-            str(library), "-Wl,-z,lazy", "-o", str(BUILD / "nest-vfo"), "-lm")
+            "-mcpu=generic+v7a", "-DVFO_DEVICE", *common, f"-I{headers}", *sources, "src/wifi.c", "src/tci.c",
+            str(library), "-Wl,-z,lazy", "-o", str(BUILD / "nest-vfo"), "-lm", "-ldl")
     else:
         compiler = shutil.which("gcc")
         if not compiler:

@@ -2,6 +2,7 @@ import argparse
 import base64
 import getpass
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -72,11 +73,12 @@ def upload(client):
 
 
 def capture(client):
-    pan = execute(client, "cat /sys/class/graphics/fb0/pan").decode().strip()
-    _, yoffset = (int(value) for value in pan.split(","))
-    if yoffset not in (0, 640):
-        raise RuntimeError(f"Unsupported framebuffer pan: {pan}")
-    data = execute(client, f"dd if=/dev/fb0 bs=1920 skip={yoffset} count=480 2>/dev/null")
+    # Copy the visible page locally and retry if the app flips pages meanwhile.
+    data = execute(client, "for i in 1 2 3 4 5 6 7 8 9 10; do a=$(cat /sys/class/graphics/fb0/pan); "
+                           "case ${a#*,} in 0|640) ;; *) echo \"Unsupported framebuffer pan: $a\" >&2; exit 1;; esac; "
+                           "dd if=/dev/fb0 bs=1920 skip=${a#*,} count=480 of=/tmp/nest-vfo-capture 2>/dev/null; "
+                           "[ \"$a\" = \"$(cat /sys/class/graphics/fb0/pan)\" ] && break; done; "
+                           "cat /tmp/nest-vfo-capture; rm -f /tmp/nest-vfo-capture")
     if len(data) != 1920 * 480:
         raise RuntimeError("Incomplete framebuffer capture")
     image = Image.frombytes("RGB", (480, 480), data, "raw", "BGRX").transpose(Image.Transpose.ROTATE_90)
@@ -100,11 +102,21 @@ def prepare(client):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("prepare", "install", "status", "capture", "restore"))
+    parser.add_argument("action", choices=("prepare", "install", "status", "capture", "restore",
+                                           "configure-tci", "disable-tci"))
     parser.add_argument("--host", required=True)
     parser.add_argument("--fingerprint", required=True)
     parser.add_argument("--password-env")
+    parser.add_argument("--tci-host", help="TCI server IPv4 address")
+    parser.add_argument("--tci-port", type=int, help="TCI server TCP port")
     args = parser.parse_args()
+    if args.action == "configure-tci":
+        if not args.tci_host or not args.tci_port or not 1 <= args.tci_port <= 65535:
+            parser.error("configure-tci requires --tci-host and --tci-port (1-65535)")
+        try:
+            tci_host = str(ipaddress.IPv4Address(args.tci_host))
+        except ipaddress.AddressValueError:
+            parser.error("--tci-host must be a valid IPv4 address")
     password = os.environ.pop(args.password_env) if args.password_env else getpass.getpass("Nest root password: ")
     client = paramiko.SSHClient()
     client.set_missing_host_key_policy(PinnedHostKey(args.fingerprint))
@@ -123,6 +135,16 @@ def main():
             print(execute(client, "/etc/init.d/nest-vfo status; cat /var/run/nest-vfo/log").decode().strip())
         elif args.action == "capture":
             capture(client)
+        elif args.action == "configure-tci":
+            execute(client, "umask 077; mkdir -p /media/user-config/nest-vfo; "
+                    f"printf '%s %s\\n' {shlex.quote(tci_host)} {args.tci_port} "
+                    "> /media/user-config/nest-vfo/tci.new; "
+                    "mv /media/user-config/nest-vfo/tci.new /media/user-config/nest-vfo/tci; "
+                    "/etc/init.d/nest-vfo restart")
+            print(f"TCI configured: {tci_host}:{args.tci_port}; VFO restarted")
+        elif args.action == "disable-tci":
+            execute(client, "rm -f /media/user-config/nest-vfo/tci; /etc/init.d/nest-vfo restart")
+            print("TCI disabled; VFO restarted")
         elif args.action == "restore":
             print(execute(client, f"sh {REMOTE}/restore.sh").decode().strip())
     finally:

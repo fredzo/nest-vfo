@@ -7,6 +7,12 @@
 #define UI_NETWORK_MAX 12
 #define UI_SLEEP_COUNT 7
 #define UI_BRIGHTNESS_COUNT 5
+#define UI_PEAK_HOLD_MS 5000
+#define UI_METER_RISE_MS 40
+#define UI_METER_FALL_DB_S 30
+#define UI_RECTS 16
+
+typedef struct { int x, y, width, height; } UiRect;
 
 typedef enum {
     UI_VFO, UI_SETTINGS, UI_DISPLAY, UI_SLEEP, UI_BRIGHTNESS, UI_NETWORK,
@@ -35,6 +41,10 @@ typedef struct {
     char password[64];
     unsigned password_length;
     char ssid[33], address[40], hostname[40], kernel[40], message[80];
+    char tci_status[12];
+    int meter_valid, meter_dbm, meter_peak_valid;
+    double meter, meter_peak, meter_display;
+    int64_t meter_peak_at, meter_display_at;
 } Ui;
 
 extern const unsigned ui_sleep_seconds[UI_SLEEP_COUNT];
@@ -45,12 +55,14 @@ int ui_restore(Ui *ui, unsigned seconds, unsigned brightness);
 unsigned ui_turn(Ui *ui, Vfo *vfo, int32_t counts, int64_t now);
 unsigned ui_button(Ui *ui, Vfo *vfo, int value, int64_t now);
 unsigned ui_tick(Ui *ui, int64_t now);
+void ui_meter(Ui *ui, int valid, int dbm, double value, int64_t now);
+void ui_signal_text(double dbm, char text[12]);
 void ui_drop_input(Ui *ui, Vfo *vfo);
 void ui_clear_password(Ui *ui);
 void ui_message(Ui *ui, const char *message);
 unsigned ui_item_count(const Ui *ui);
 const char *ui_title(const Ui *ui);
 void ui_item_text(const Ui *ui, unsigned index, char text[40]);
-void ui_render(const Ui *ui, const Vfo *vfo, uint32_t *pixels);
+unsigned ui_render(const Ui *ui, const Vfo *vfo, uint32_t *pixels, UiRect rects[UI_RECTS]);
 
 #endif

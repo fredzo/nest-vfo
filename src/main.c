@@ -10,6 +10,7 @@
 
 #ifdef VFO_DEVICE
 #include "wifi.h"
+#include "tci.h"
 #include <dirent.h>
 #include <fcntl.h>
 #include <linux/fb.h>
@@ -33,6 +34,8 @@ typedef struct {
 } NestEvent;
 _Static_assert(sizeof(NestEvent) == 16, "Nest evdev ABI");
 
+#define FRAME_MS 20
+
 typedef struct {
     struct pollfd poll;
     int ring, button, dropped;
@@ -49,6 +52,7 @@ typedef struct {
 static volatile sig_atomic_t stopping;
 static const char *state_path = "/media/user-config/nest-vfo/state";
 static const char *settings_path = "/media/user-config/nest-vfo/settings";
+static const char *tci_path = "/media/user-config/nest-vfo/tci";
 
 static int64_t now_ms(void) {
     struct timespec time;
@@ -188,15 +192,25 @@ static int set_light(const Ui *ui) {
     return 0;
 }
 
-static int present(Display *display, const uint32_t *pixels) {
+static int present(Display *display, const uint32_t *pixels, const UiRect *rects, unsigned count) {
+    // The back page still shows the frame before last, so it also needs the previous areas.
+    static UiRect previous[UI_RECTS] = {{0, 0, VFO_FACE, VFO_FACE}};
+    static unsigned previous_count = 1;
+    if (!count) return 0;
     int back = display->pages == 2 ? 1 - display->page : 0;
     unsigned char *base = display->memory + (size_t)back * display->var.yres * display->fix.line_length;
-    for (int v = 0; v < VFO_FACE; v++)
-        for (int u = 0; u < VFO_FACE; u++) {
-            // The gen 3 panel is mounted sideways; only its top 480x480 is visible.
-            uint32_t *row = (uint32_t *)(base + (size_t)u * display->fix.line_length);
-            row[VFO_FACE - 1 - v] = pixels[v * VFO_FACE + u];
-        }
+    for (int pass = display->pages == 2 ? 1 : 0; pass >= 0; pass--) {
+        const UiRect *list = pass ? previous : rects;
+        for (unsigned i = 0; i < (pass ? previous_count : count); i++)
+            for (int u = list[i].x; u < list[i].x + list[i].width; u++) {
+                // The gen 3 panel is mounted sideways; only its top 480x480 is visible.
+                uint32_t *row = (uint32_t *)(base + (size_t)u * display->fix.line_length);
+                for (int v = list[i].y; v < list[i].y + list[i].height; v++)
+                    row[VFO_FACE - 1 - v] = pixels[v * VFO_FACE + u];
+            }
+    }
+    memcpy(previous, rects, count * sizeof *rects);
+    previous_count = count;
     if (display->pages == 2) {
         display->var.yoffset = (unsigned)back * display->var.yres;
         if (ioctl(display->fd, FBIOPAN_DISPLAY, &display->var) != 0) {
@@ -298,7 +312,8 @@ static void json_text(const char *source, char text[256]) {
     *p = 0;
 }
 
-static int write_status(const Vfo *vfo, const Ui *ui, unsigned long rotations, unsigned long clicks, int64_t counts,
+static int write_status(const Vfo *vfo, const Ui *ui, const Tci *tci,
+                        unsigned long rotations, unsigned long clicks, int64_t counts,
                         unsigned long frames, int64_t frame_ms) {
     const char *temporary = "/var/run/nest-vfo/status.tmp";
     FILE *file = fopen(temporary, "w");
@@ -311,17 +326,46 @@ static int write_status(const Vfo *vfo, const Ui *ui, unsigned long rotations, u
     json_text(ui->address, address);
     int written = fprintf(file,
         "{\"frequency_hz\":%lld,\"step_hz\":%d,\"ring_events\":%lu,\"clicks\":%lu,"
-        "\"raw_counts\":%lld,\"frames\":%lu,\"render_ms\":%lld,\"radio_connected\":false,"
+        "\"raw_counts\":%lld,\"frames\":%lu,\"render_ms\":%lld,\"radio_connected\":null,"
+        "\"tci_state\":\"%s\",\"tci_frequency_synced\":%s,\"smeter\":",
+        (long long)vfo->frequency, vfo_steps[vfo->step_index], rotations, clicks,
+        (long long)counts, frames, (long long)frame_ms, tci_state_text(tci),
+        tci->state == TCI_READY ? "true" : "false");
+    if (tci->meter_valid) written |= fprintf(file, "%.1f", tci->meter) < 0 ? -1 : 0;
+    else written |= fputs("null", file) == EOF ? -1 : 0;
+    written |= fprintf(file,
+        ","
         "\"screen\":\"%s\",\"asleep\":%s,\"sleep_seconds\":%u,\"brightness\":%u,"
         "\"selection\":%u,\"visible_networks\":%u,\"wifi_ssid\":\"%s\",\"ipv4\":\"%s\"}\n",
-        (long long)vfo->frequency, vfo_steps[vfo->step_index], rotations, clicks,
-        (long long)counts, frames, (long long)frame_ms, ui_title(ui), ui->asleep ? "true" : "false",
+        ui_title(ui), ui->asleep ? "true" : "false",
         ui_sleep_seconds[ui->sleep_index], ui_brightness[ui->brightness_index],
-        ui->selected, ui->network_count, ssid, address);
+        ui->selected, ui->network_count, ssid, address) < 0 ? -1 : 0;
     int closed = fclose(file);
     if (written < 0 || closed != 0 || rename(temporary, "/var/run/nest-vfo/status") != 0) {
         perror("nest-vfo: status");
         return -1;
+    }
+    return 0;
+}
+
+static int load_tci(Tci *tci) {
+    FILE *file = fopen(tci_path, "r");
+    if (!file) {
+        if (errno == ENOENT) {
+            fprintf(stderr, "nest-vfo: TCI not configured\n");
+            return 0;
+        }
+        perror(tci_path);
+        return -1;
+    }
+    char host[16], extra;
+    unsigned port;
+    int fields = fscanf(file, "%15s %u %c", host, &port, &extra);
+    int closed = fclose(file);
+    if (fields != 2 || closed != 0 || tci_configure(tci, host, port, now_ms()) != 0) {
+        fprintf(stderr, "nest-vfo: invalid or unavailable TCI configuration in %s\n", tci_path);
+        tci->state = TCI_ERROR;
+        return 0;
     }
     return 0;
 }
@@ -340,6 +384,8 @@ static int run_device(Vfo *vfo) {
     Ui ui;
     ui_init(&ui, now_ms());
     Wifi wifi = {0};
+    Tci tci;
+    tci_init(&tci);
     Display display = {.fd = -1, .tty = -1};
     int result = 1, count = -1;
     uint32_t *pixels = malloc(VFO_FACE * VFO_FACE * sizeof *pixels);
@@ -347,8 +393,10 @@ static int run_device(Vfo *vfo) {
         perror("nest-vfo: render buffer");
         goto cleanup;
     }
-    if (load_state(vfo) != 0 || load_settings(&ui) != 0 || open_display(&display) != 0 || set_light(&ui) != 0)
+    if (load_state(vfo) != 0 || load_settings(&ui) != 0 || load_tci(&tci) != 0 ||
+        open_display(&display) != 0 || set_light(&ui) != 0)
         goto cleanup;
+    snprintf(ui.tci_status, sizeof ui.tci_status, "%s", tci_state_text(&tci));
     count = open_inputs(inputs, 8);
     if (count < 0)
         goto cleanup;
@@ -363,18 +411,27 @@ static int run_device(Vfo *vfo) {
     }
     unsigned long rotations = 0, clicks = 0, frames = 0;
     int64_t raw_counts = 0, changed_at = now_ms(), rendered_at = 0, frame_ms = 0;
-    int dirty = 1, save_pending = 1;
+    int dirty = 1, save_pending = 1, tci_power_save_off = 0;
     while (!stopping) {
-        struct pollfd descriptors[8];
+        struct pollfd descriptors[9];
         for (int i = 0; i < count; i++)
             descriptors[i] = inputs[i].poll;
-        int ready = poll(descriptors, (nfds_t)count, 33);
+        nfds_t watched = (nfds_t)count;
+        if (tci.fd >= 0 && tci.state >= TCI_HANDSHAKE)
+            descriptors[watched++] = (struct pollfd){.fd = tci.fd, .events = POLLIN};
+        int timeout = 33;
+        if (dirty || ui.meter_display != ui.meter) {
+            int64_t wait = FRAME_MS - (now_ms() - rendered_at);
+            timeout = wait < 0 ? 0 : wait > 33 ? 33 : (int)wait;
+        }
+        int ready = poll(descriptors, watched, timeout);
         if (ready < 0 && errno != EINTR) {
             perror("nest-vfo: input poll");
             goto cleanup;
         }
         unsigned actions = 0;
         int activity = 0;
+        unsigned tci_changes = 0;
         for (int i = 0; i < count && ready > 0; i++) {
             Input *input = &inputs[i];
             if (descriptors[i].revents & (POLLERR | POLLHUP | POLLNVAL)) {
@@ -401,7 +458,10 @@ static int run_device(Vfo *vfo) {
                 if (input->ring && event.type == EV_REL && event.code == REL_DIAL) {
                     rotations++;
                     raw_counts += event.value;
+                    int64_t frequency_before = vfo->frequency;
                     actions |= ui_turn(&ui, vfo, event.value, event_at);
+                    tci_changes |= tci_local_frequency(&tci, frequency_before, vfo->frequency,
+                                                       vfo_steps[vfo->step_index], now_ms());
                     activity |= event.value != 0;
                 }
                 if (input->button && event.type == EV_KEY && event.code == KEY_ENTER) {
@@ -416,6 +476,21 @@ static int run_device(Vfo *vfo) {
             }
         }
         actions |= ui_tick(&ui, now_ms());
+        tci_changes |= tci_tick(&tci, vfo, now_ms());
+        if (tci.state >= TCI_WAITING && !tci_power_save_off) {
+            // Wi-Fi power save batches incoming TCI frames on DTIM beacons.
+            if (system("/usr/sbin/iw dev wlan0 set power_save off") != 0)
+                fprintf(stderr, "nest-vfo: cannot disable Wi-Fi power save\n");
+            tci_power_save_off = 1;
+        } else if (tci.state < TCI_WAITING) {
+            tci_power_save_off = 0;
+        }
+        if (tci_changes & TCI_CHANGED) {
+            snprintf(ui.tci_status, sizeof ui.tci_status, "%s", tci_state_text(&tci));
+            ui_meter(&ui, tci.meter_valid, tci.meter_dbm, tci.meter, now_ms());
+            actions |= UI_REDRAW;
+        }
+        if (tci_changes & TCI_FREQUENCY) actions |= UI_SAVE_VFO;
         if (actions & UI_CANCEL) {
             vfo->ring_remainder = 0;
             wifi_cancel(&wifi, &ui);
@@ -451,10 +526,11 @@ static int run_device(Vfo *vfo) {
         }
         if (actions & UI_REDRAW) dirty = 1;
         int64_t time = now_ms();
-        if (dirty && time - rendered_at >= 33) {
+        if (dirty && time - rendered_at >= FRAME_MS) {
             int64_t started = now_ms();
-            ui_render(&ui, vfo, pixels);
-            if (present(&display, pixels) != 0)
+            UiRect rects[UI_RECTS];
+            unsigned areas = ui_render(&ui, vfo, pixels, rects);
+            if (present(&display, pixels, rects, areas) != 0)
                 goto cleanup;
             frame_ms = now_ms() - started;
             frames++;
@@ -462,7 +538,7 @@ static int run_device(Vfo *vfo) {
             dirty = 0;
             activity = 1;
         }
-        if ((activity || actions) && write_status(vfo, &ui, rotations, clicks, raw_counts, frames, frame_ms) != 0)
+        if ((activity || actions) && write_status(vfo, &ui, &tci, rotations, clicks, raw_counts, frames, frame_ms) != 0)
             goto cleanup;
         if (save_pending && now_ms() - changed_at >= 5000) {
             if (write_state(vfo) != 0)
@@ -473,6 +549,7 @@ static int run_device(Vfo *vfo) {
     result = write_state(vfo) == 0 && write_settings(&ui) == 0 ? 0 : 1;
 cleanup:
     ui_clear_password(&ui);
+    tci_close(&tci);
     wifi_close(&wifi);
     for (int i = 0; i < 8; i++)
         if (inputs[i].poll.fd > 0)
@@ -500,7 +577,7 @@ static int preview(const Vfo *vfo, const char *path, int settings) {
     Ui ui;
     ui_init(&ui, 0);
     if (settings) ui.screen = UI_SETTINGS;
-    ui_render(&ui, vfo, pixels);
+    ui_render(&ui, vfo, pixels, NULL);
     FILE *file = fopen(path, "wb");
     if (!file) {
         perror(path);

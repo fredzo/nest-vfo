@@ -23,6 +23,5 @@ int vfo_restore(Vfo *vfo, int64_t frequency, unsigned step_index);
 void vfo_frequency_text(const Vfo *vfo, char text[16]);
 const char *vfo_band(const Vfo *vfo);
 const char *vfo_step_text(const Vfo *vfo);
-void vfo_render(const Vfo *vfo, uint32_t *pixels);
 
 #endif
