@@ -33,10 +33,12 @@ static void reset_buffers(Tci *tci) {
     tci->ping_pending = 0;
     tci->meter_valid = 0;
     tci->meter_dbm = 0;
+    radio_reset(&tci->radio);
 }
 
 void tci_init(Tci *tci) {
     *tci = (Tci){.fd = -1};
+    radio_reset(&tci->radio);
 }
 
 static void disconnect(Tci *tci, int64_t now, const char *reason) {
@@ -239,8 +241,86 @@ static int parse_handshake(Tci *tci, int64_t now) {
     tci->next_meter = now;
     tci->next_ping = now + 15000;
     if (send_text(tci, "vfo:0,0;") != 0 ||
-        send_text(tci, "rx_sensors_enable:true,30;") != 0) return -1;
+        send_text(tci, "rx_sensors_enable:true,30;") != 0 ||
+        send_text(tci, "tx_sensors_enable:true,30;") != 0) return -1;
     return 1;
+}
+
+static int split_args(char *text, char *args[], int max) {
+    int count = 0;
+    while (count < max) {
+        char *comma = strchr(text, ',');
+        if (comma) *comma = 0;
+        while (isspace((unsigned char)*text)) text++;
+        char *end = text + strlen(text);
+        while (end > text && isspace((unsigned char)end[-1])) *--end = 0;
+        args[count++] = text;
+        if (!comma) break;
+        text = comma + 1;
+    }
+    return count;
+}
+
+static double number(const char *text) {
+    char *end;
+    double value = strtod(text, &end);
+    return end != text && *end == 0 && isfinite(value) ? value : NAN;
+}
+
+static int whole(const char *text) {
+    double value = number(text);
+    return isnan(value) || value < 0 || value > 1000000 ? -1 : (int)lround(value);
+}
+
+static int flag(const char *text, const char *on, const char *off) {
+    return strcasecmp(text, on) == 0 ? 1 : strcasecmp(text, off) == 0 ? 0 : -1;
+}
+
+// Radio details: standard DEVICE, MODULATION, TRX, DRIVE, SPLIT_ENABLE plus the ESP32 "rig_" extensions.
+static unsigned handle_radio(Tci *tci, const char *name, char *text) {
+    static const char *modes[][2] = {{"am", "AM"}, {"sam", "AM"}, {"dsb", "DSB"}, {"lsb", "LSB"},
+                                     {"usb", "USB"}, {"cw", "CW"}, {"nfm", "FM"}, {"wfm", "WFM"},
+                                     {"digl", "LSB-D"}, {"digu", "USB-D"}, {"drm", "DRM"}};
+    char *args[6];
+    int count = split_args(text, args, 6);
+    Radio *radio = &tci->radio, before = *radio;
+    if (strcasecmp(name, "device") == 0) {
+        snprintf(radio->model, sizeof radio->model, "%s", args[0]);
+        return memcmp(&before, radio, sizeof before) ? TCI_CHANGED : 0;
+    }
+    int known = strcasecmp(name, "modulation") == 0 || strcasecmp(name, "trx") == 0 ||
+                strcasecmp(name, "drive") == 0 || strcasecmp(name, "split_enable") == 0 ||
+                strncasecmp(name, "rig_", 4) == 0;
+    if (!known || count < 2 || strcmp(args[0], "0") != 0) return 0;
+    if (strcasecmp(name, "modulation") == 0) {
+        snprintf(radio->mode, sizeof radio->mode, "%.7s", args[1]);
+        for (unsigned i = 0; i < sizeof modes / sizeof modes[0]; i++)
+            if (strcasecmp(args[1], modes[i][0]) == 0) snprintf(radio->mode, sizeof radio->mode, "%s", modes[i][1]);
+    } else if (strcasecmp(name, "trx") == 0) {
+        radio->transmitting = flag(args[1], "true", "false") == 1;
+        if (!radio->transmitting) radio->tx_valid = 0;
+    } else if (strcasecmp(name, "drive") == 0) {
+        radio->drive = whole(args[1]);
+    } else if (strcasecmp(name, "split_enable") == 0) {
+        radio->split = flag(args[1], "true", "false");
+    } else if (strcasecmp(name, "rig_vfo") == 0) {
+        radio->vfo = strcasecmp(args[1], "A") == 0 ? 'A' : strcasecmp(args[1], "B") == 0 ? 'B' : 0;
+    } else if (strcasecmp(name, "rig_filter") == 0 && count >= 3) {
+        radio->filter = whole(args[1]);
+        radio->filter_width = whole(args[2]);
+    } else if (strcasecmp(name, "rig_tuner") == 0) {
+        radio->tuner = strcasecmp(args[1], "tuning") == 0 ? 2 : flag(args[1], "on", "off");
+    } else if (strcasecmp(name, "rig_squelch") == 0) {
+        radio->squelch_open = flag(args[1], "open", "closed");
+    } else if (strcasecmp(name, "rig_tx_meters") == 0 && count >= 6) {
+        radio->power = number(args[1]);
+        radio->swr = number(args[2]);
+        radio->alc = number(args[3]);
+        radio->compression = number(args[4]);
+        radio->current = number(args[5]);
+        radio->tx_valid = radio->transmitting;
+    } else return 0;
+    return memcmp(&before, radio, sizeof before) ? TCI_CHANGED : 0;
 }
 
 static unsigned handle_command(Tci *tci, Vfo *vfo, char *command, int64_t now) {
@@ -251,7 +331,7 @@ static unsigned handle_command(Tci *tci, Vfo *vfo, char *command, int64_t now) {
     int is_vfo = strcasecmp(command, "vfo") == 0;
     int is_meter = strcasecmp(command, "rx_smeter") == 0;
     int is_sensor = strcasecmp(command, "rx_sensors") == 0;
-    if (!is_vfo && !is_meter && !is_sensor) return 0;
+    if (!is_vfo && !is_meter && !is_sensor) return handle_radio(tci, command, colon);
     int trx, channel = 0, consumed = 0;
     double value;
     int fields = is_sensor

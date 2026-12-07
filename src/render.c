@@ -163,13 +163,10 @@ static void prepare_background(void) {
             }
         }
     }
-    text("NEST / VFO", 240, 78, 0, MUTED);
-    text("VFO A", 175, 122, 1, WHITE);
-    text("FREQUENCY", 240, 179, 0, MUTED);
     text("MHz . kHz . Hz", 240, 269, 0, MUTED);
     line(105, 297, 375, 297, 1, 0x25404d);
     text("STEP", 155, 319, 0, MUTED);
-    text("HOLD FOR SETTINGS", 240, 399, 0, MUTED);
+    text("HOLD FOR SETTINGS", 240, 393, 0, MUTED);
     memcpy(background, canvas, sizeof background);
 }
 
@@ -201,17 +198,28 @@ static void downsample(Box box, uint32_t *pixels) {
 }
 
 typedef struct {
-    int ready, meter_top;
+    char label[6], value[12];
+    unsigned width;
+    uint32_t color;
+} MeterRow;
+
+typedef struct {
+    int ready, meter_top, tx, tuner, filter_hz;
     unsigned level, font, step;
     double peak;
-    uint32_t meter_color;
+    uint32_t meter_color, squelch_color, split_color;
     char frequency[16], band[24], step_text[24], status[12], meter[40], signal[12], peak_text[24];
+    char vfo[8], badge[4], mode[8], squelch[12], filter[16], width[16], split[12], power[20], model[24];
+    MeterRow rows[5];
+    char top[320];
 } Frame;
 
 static Frame shown;
 static Box boxes[UI_RECTS];
 static unsigned box_count;
 static int box_overflow;
+
+static void radio_frame(const Radio *radio, Frame *frame);
 
 static void vfo_frame(const Ui *ui, const Vfo *vfo, Frame *frame) {
     memset(frame, 0, sizeof *frame);
@@ -222,7 +230,7 @@ static void vfo_frame(const Ui *ui, const Vfo *vfo, Frame *frame) {
         if (ui->meter_peak_valid) frame->peak = fmax(0, fmin(114, ui->meter_peak + 127));
         char signal[12];
         ui_signal_text(ui->meter, signal);
-        snprintf(frame->signal, sizeof frame->signal, "%-5s", signal);
+        snprintf(frame->signal, sizeof frame->signal, "%5s", signal);
         ui_signal_text(ui->meter_peak_valid ? ui->meter_peak : ui->meter, signal);
         snprintf(frame->peak_text, sizeof frame->peak_text, "PEAK %-5s", signal);
     }
@@ -235,15 +243,83 @@ static void vfo_frame(const Ui *ui, const Vfo *vfo, Frame *frame) {
     if (ui->meter_valid) snprintf(frame->meter, sizeof frame->meter, "S-METER %6.1f%s",
                                   ui->meter, ui->meter_dbm ? " dBm" : "");
     else snprintf(frame->meter, sizeof frame->meter, "S-METER --");
-    frame->meter_top = ui->meter_dbm ? 345 : 370;
+    frame->meter_top = ui->meter_dbm ? 342 : 366;
     frame->meter_color = ui->meter_valid ? CYAN : MUTED;
+    radio_frame(&ui->radio, frame);
+    // While transmitting, the eased ring follows Po instead of the S-meter.
+    if (ui_ring_tx(ui)) {
+        frame->level = (unsigned)(fmax(0, fmin(114, ui->meter_display + 127)) * 2);
+        frame->peak = -1;
+    }
+}
+
+static void meter_row(MeterRow *row, const char *label, double value, double fraction, const char *format,
+                      uint32_t color) {
+    snprintf(row->label, sizeof row->label, "%s", label);
+    if (isnan(value)) {
+        snprintf(row->value, sizeof row->value, "-");
+        return;
+    }
+    snprintf(row->value, sizeof row->value, format, value);
+    row->width = (unsigned)lround(fmax(0, fmin(1, fraction)) * 100);
+    row->color = color;
+}
+
+// TX meter scales and colours match the ESP32 TX METERS page.
+static void radio_frame(const Radio *radio, Frame *frame) {
+    if (radio->vfo) snprintf(frame->vfo, sizeof frame->vfo, "VFO %c", radio->vfo);
+    else snprintf(frame->vfo, sizeof frame->vfo, "VFO");
+    if (radio->model[0]) snprintf(frame->badge, sizeof frame->badge, "%s", radio->transmitting ? "TX" : "RX");
+    frame->tx = radio->transmitting;
+    snprintf(frame->mode, sizeof frame->mode, "%s", radio->mode);
+    if (radio->squelch_open >= 0) snprintf(frame->squelch, sizeof frame->squelch, "SQL %s",
+                                           radio->squelch_open ? "OPEN" : "CLOSED");
+    frame->squelch_color = radio->squelch_open > 0 ? GREEN : MUTED;
+    if (radio->filter >= 0) snprintf(frame->filter, sizeof frame->filter, "FIL%d", radio->filter);
+    frame->filter_hz = radio->filter_width;
+    if (radio->filter_width >= 1000)
+        snprintf(frame->width, sizeof frame->width, "%.1f kHz", radio->filter_width / 1000.0);
+    else if (radio->filter_width >= 0)
+        snprintf(frame->width, sizeof frame->width, "%d Hz", radio->filter_width);
+    if (radio->split >= 0) snprintf(frame->split, sizeof frame->split, "SPLIT %s", radio->split ? "ON" : "OFF");
+    frame->split_color = radio->split > 0 ? AMBER : MUTED;
+    frame->tuner = radio->tuner;
+    if (radio->drive >= 0) snprintf(frame->power, sizeof frame->power, "PWR %d%%", radio->drive);
+    snprintf(frame->model, sizeof frame->model, "%s", radio->model);
+    if (frame->tx) {
+        double valid = radio->tx_valid ? 0 : NAN;
+        double swr = radio->swr + valid;
+        meter_row(&frame->rows[0], "Po", radio->power + valid, radio->power / 100, "%.0f W", CYAN);
+        meter_row(&frame->rows[1], "SWR", swr, (swr - 1) / 4, "%.1f",
+                  swr <= 1.5 ? GREEN : swr <= 2.5 ? AMBER : RED);
+        meter_row(&frame->rows[2], "ALC", radio->alc * 100 + valid, radio->alc, "%.0f%%",
+                  radio->alc > 1 ? RED : AMBER);
+        meter_row(&frame->rows[3], "COMP", radio->compression + valid, radio->compression / 30, "%.0f dB",
+                  VIOLET);
+        meter_row(&frame->rows[4], "Id", radio->current + valid, radio->current / 25, "%.1f A", CYAN);
+    }
+    char *p = frame->top;
+    size_t left = sizeof frame->top;
+    int n = snprintf(p, left, "%s|%s|%s|%s|%s|%s|%s|%s|%d|%06x|%06x|%d", frame->vfo, frame->badge, frame->band,
+                     frame->mode, frame->squelch, frame->filter, frame->width, frame->split, frame->filter_hz,
+                     frame->squelch_color, frame->split_color, frame->tx);
+    for (unsigned i = 0; i < 5 && n > 0 && (size_t)n < left; i++) {
+        p += n;
+        left -= (size_t)n;
+        const MeterRow *row = &frame->rows[i];
+        n = snprintf(p, left, "|%s%s%u%06x", row->label, row->value, row->width, row->color);
+    }
 }
 
 static void underline(const Frame *frame, double *x, double *half, double *y) {
+    static const unsigned exponents[VFO_STEP_COUNT] = {1, 2, 2, 3, 4, 5};
     const VfoFont *digits = &vfo_fonts[frame->font];
-    unsigned digit = (unsigned)strlen(frame->frequency) - 1 - frame->step - frame->step / 3;
-    *x = (text_start(frame->frequency, 240, frame->font) + (digit + 0.5) * digits->advance) / SCALE;
-    *half = digits->advance * 0.36 / SCALE;
+    unsigned exponent = exponents[frame->step];
+    unsigned digit = (unsigned)strlen(frame->frequency) - 1 - exponent - exponent / 3;
+    // 250 Hz spans the hundreds and tens digits.
+    double span = vfo_steps[frame->step] == 250 ? 2 : 1;
+    *x = (text_start(frame->frequency, 240, frame->font) + (digit + span / 2) * digits->advance) / SCALE;
+    *half = digits->advance * (0.36 + (span - 1) * 0.5) / SCALE;
     *y = 204 + (digits->height - 4) * 0.74 / SCALE + 6;
 }
 
@@ -262,6 +338,76 @@ static void draw_ring(unsigned level) {
     }
 }
 
+static void rect(double x0, double y0, double x1, double y1, uint32_t color) {
+    for (int y = (int)(y0 * SCALE); y < (int)(y1 * SCALE); y++)
+        for (int x = (int)(x0 * SCALE); x < (int)(x1 * SCALE); x++)
+            pixel(x, y, color, 255);
+}
+
+static double badge(const char *label, double left, int top, uint32_t background_color, uint32_t color) {
+    double width = strlen(label) * vfo_fonts[0].advance / (double)SCALE + 10;
+    rect(left + 3, top, left + width - 3, top + 16, background_color);
+    rect(left, top + 3, left + width, top + 13, background_color);
+    disc(left + 3, top + 3, 3, background_color);
+    disc(left + width - 3, top + 3, 3, background_color);
+    disc(left + 3, top + 13, 3, background_color);
+    disc(left + width - 3, top + 13, 3, background_color);
+    text_left(label, (int)((left + 5) * SCALE), top + 3, 0, color);
+    return width;
+}
+
+// Passband outline like the IC-7300 filter graphic: the top edge widens with the filter width.
+static void filter_icon(int width_hz) {
+    line(250, 170, 330, 170, 1.5, MUTED);
+    if (width_hz <= 0) return;
+    double half = 6 + 26 * fmin(1, width_hz / 3600.0);
+    for (int y = 136 * SCALE; y < 167 * SCALE; y++) {
+        double reach = (half + 10 * (y / (double)SCALE - 132) / 38 - 4) * SCALE;
+        for (int x = (int)lround(290 * SCALE - reach); x < (int)lround(290 * SCALE + reach); x++)
+            pixel(x, y, 0xf3b979, 255);
+    }
+    line(290 - half - 10, 170, 290 - half, 132, 2, CYAN);
+    line(290 - half, 132, 290 + half, 132, 2, CYAN);
+    line(290 + half, 132, 290 + half + 10, 170, 2, CYAN);
+    line(290, 126, 290, 176, 1.5, WHITE);
+}
+
+static void draw_radio(const Frame *frame) {
+    int vfo_width = (int)strlen(frame->vfo) * vfo_fonts[1].advance / SCALE;
+    double badge_width = frame->badge[0] ? strlen(frame->badge) * vfo_fonts[0].advance / (double)SCALE + 18 : 0;
+    double left = 240 - (vfo_width + badge_width) / 2;
+    text_left(frame->vfo, (int)(left * SCALE), 77, 1, WHITE);
+    if (frame->badge[0])
+        badge(frame->badge, left + vfo_width + 8, 75, frame->tx ? RED : GREEN, 0x08121a);
+    if (frame->tx) {
+        for (unsigned i = 0; i < 5; i++) {
+            const MeterRow *row = &frame->rows[i];
+            int top = 100 + (int)i * 19;
+            text_left(row->label, 168 * SCALE - (int)strlen(row->label) * vfo_fonts[1].advance, top, 1, MUTED);
+            rect(176, top + 6, 276, top + 15, 0x1c3443);
+            if (row->width) rect(176, top + 6, 176 + row->width, top + 15, row->color);
+            text_left(row->value, 284 * SCALE, top, 1, WHITE);
+        }
+    } else {
+        text(frame->band, 175, 104, 0, CYAN);
+        if (frame->mode[0]) {
+            double width = strlen(frame->mode) * vfo_fonts[0].advance / (double)SCALE + 10;
+            badge(frame->mode, 230 - width / 2, 101, 0xf5d63a, 0x08121a);
+        }
+        text(frame->squelch, 298, 104, 0, frame->squelch_color);
+        text(frame->filter, 195, 128, 0, WHITE);
+        text(frame->width, 195, 145, 0, CYAN);
+        text(frame->split, 195, 162, 0, frame->split_color);
+        if (frame->filter_hz >= 0) filter_icon(frame->filter_hz);
+        text("FREQUENCY", 240, 179, 0, MUTED);
+    }
+    if (frame->tuner >= 0)
+        badge("TUNER", 105, 265, frame->tuner == 2 ? VIOLET : frame->tuner ? RED : 0x1c3443,
+              frame->tuner ? 0x08121a : MUTED);
+    text_left(frame->power, 375 * SCALE - (int)strlen(frame->power) * vfo_fonts[0].advance, 269, 0, CYAN);
+    text(frame->model, 240, 430, 2, CYAN);
+}
+
 static void draw_frame(const Frame *frame) {
     draw_ring(frame->level);
     if (frame->peak >= 0)
@@ -270,13 +416,13 @@ static void draw_frame(const Frame *frame) {
     text(frame->frequency, 240, 204, frame->font, WHITE);
     underline(frame, &x, &half, &y);
     line(x - half, y, x + half, y, 3, CYAN);
-    text(frame->band, 240, 151, 1, CYAN);
+    draw_radio(frame);
     text(frame->step_text, 280, 311, 2, CYAN);
-    status_text(frame->status, 422);
+    status_text(frame->status, 412);
     text(frame->meter, 240, frame->meter_top, 0, frame->meter_color);
     if (frame->signal[0]) {
-        text(frame->signal, 190, 370, 0, WHITE);
-        text(frame->peak_text, 282, 370, 0, VIOLET);
+        text(frame->signal, 156, 360, 2, WHITE);
+        text(frame->peak_text, 280, 360, 2, VIOLET);
     }
 }
 
@@ -327,7 +473,7 @@ static Box frequency_box(const Frame *frame) {
 static Box status_box(const char *state) {
     char status[40];
     snprintf(status, sizeof status, "TCI %s", state);
-    return text_box(status, 240, 422, 0);
+    return text_box(status, 240, 412, 0);
 }
 
 static void peak_dirty(double peak) {
@@ -354,7 +500,11 @@ static void frame_dirty(const Frame *before, const Frame *after) {
     if (strcmp(before->frequency, after->frequency) != 0 || before->font != after->font ||
         before->step != after->step)
         dirty(join(frequency_box(before), frequency_box(after)));
-    changed_text(before->band, after->band, 240, 151, 1);
+    if (strcmp(before->top, after->top) != 0)
+        dirty((Box){100 * SCALE, 74 * SCALE, 380 * SCALE, 198 * SCALE});
+    if (before->tuner != after->tuner || strcmp(before->power, after->power) != 0)
+        dirty((Box){100 * SCALE, 262 * SCALE, 380 * SCALE, 287 * SCALE});
+    changed_text(before->model, after->model, 240, 430, 2);
     changed_text(before->step_text, after->step_text, 280, 311, 2);
     if (strcmp(before->status, after->status) != 0)
         dirty(join(status_box(before->status), status_box(after->status)));
@@ -362,8 +512,8 @@ static void frame_dirty(const Frame *before, const Frame *after) {
         before->meter_color != after->meter_color)
         dirty(join(text_box(before->meter, 240, before->meter_top, 0),
                    text_box(after->meter, 240, after->meter_top, 0)));
-    changed_text(before->signal, after->signal, 190, 370, 0);
-    changed_text(before->peak_text, after->peak_text, 282, 370, 0);
+    changed_text(before->signal, after->signal, 156, 360, 2);
+    changed_text(before->peak_text, after->peak_text, 280, 360, 2);
 }
 
 static unsigned vfo_render(const Ui *ui, const Vfo *vfo, uint32_t *pixels, UiRect *rects) {

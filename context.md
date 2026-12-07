@@ -193,8 +193,9 @@ a private temporary file, flushed, file-synchronized and atomically renamed.
 Malformed saved data produces an explicit startup error rather than a silent
 reset. Abrupt power loss during a save has not been validated.
 
-Frequency limits are 100,000-60,000,000 Hz. Steps are 1, 10, 100, 1,000, 10,000
-and 100,000 Hz. With no state file the initial frequency is 7,162,000 Hz and the
+Frequency limits are 100,000-60,000,000 Hz. Steps are 10, 100, 250, 1,000, 10,000
+and 100,000 Hz; turning snaps the digits below the step to zero. With no state
+file the initial frequency is 7,162,000 Hz and the
 step is 1 kHz. Menu navigation never modifies these values.
 
 The installer preserves `/nestlabs/sbin/nlclient` and the original startup files.
@@ -225,7 +226,7 @@ Device validation exercised the framebuffer, actual backlight off/on, evdev
 event injection through the device's input path, long-press menus, setting changes
 and persistence across VFO service restart, Wi-Fi status/scanning, the password
 screen, system info and reboot cancellation. Captures in `assets/` come from the
-actual framebuffer. The user also confirmed physical display, ring/button,
+actual framebuffer, except `vfo-tx.png`, a host preview with demo TX data. The user also confirmed physical display, ring/button,
 long-press menus and sleep/wake operation for this upgrade. Boot without the base
 was confirmed for the original VFO prototype.
 

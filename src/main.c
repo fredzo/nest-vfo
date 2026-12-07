@@ -420,7 +420,7 @@ static int run_device(Vfo *vfo) {
         if (tci.fd >= 0 && tci.state >= TCI_HANDSHAKE)
             descriptors[watched++] = (struct pollfd){.fd = tci.fd, .events = POLLIN};
         int timeout = 33;
-        if (dirty || ui.meter_display != ui.meter) {
+        if (dirty || ui.meter_display != ui_ring_target(&ui)) {
             int64_t wait = FRAME_MS - (now_ms() - rendered_at);
             timeout = wait < 0 ? 0 : wait > 33 ? 33 : (int)wait;
         }
@@ -488,6 +488,7 @@ static int run_device(Vfo *vfo) {
         if (tci_changes & TCI_CHANGED) {
             snprintf(ui.tci_status, sizeof ui.tci_status, "%s", tci_state_text(&tci));
             ui_meter(&ui, tci.meter_valid, tci.meter_dbm, tci.meter, now_ms());
+            ui.radio = tci.radio;
             actions |= UI_REDRAW;
         }
         if (tci_changes & TCI_FREQUENCY) actions |= UI_SAVE_VFO;
@@ -568,7 +569,7 @@ cleanup:
 }
 #endif
 
-static int preview(const Vfo *vfo, const char *path, int settings) {
+static int preview(const Vfo *vfo, const char *path, int mode) {
     uint32_t *pixels = malloc(VFO_FACE * VFO_FACE * sizeof *pixels);
     if (!pixels) {
         perror("nest-vfo: preview allocation");
@@ -576,7 +577,29 @@ static int preview(const Vfo *vfo, const char *path, int settings) {
     }
     Ui ui;
     ui_init(&ui, 0);
-    if (settings) ui.screen = UI_SETTINGS;
+    if (mode == 1) ui.screen = UI_SETTINGS;
+    if (mode >= 2) {
+        // Demo radio data for layout previews.
+        Radio *radio = &ui.radio;
+        snprintf(ui.tci_status, sizeof ui.tci_status, "ONLINE");
+        snprintf(radio->model, sizeof radio->model, "Icom IC-7300");
+        snprintf(radio->mode, sizeof radio->mode, "LSB");
+        radio->vfo = 'A';
+        radio->squelch_open = 1;
+        radio->filter = 2;
+        radio->filter_width = 2400;
+        radio->split = 0;
+        radio->tuner = 1;
+        radio->drive = 100;
+        ui_meter(&ui, 1, 1, -79, 0);
+        radio->transmitting = radio->tx_valid = mode == 3;
+        radio->power = 120;
+        radio->swr = 1.3;
+        radio->alc = 0.6;
+        radio->compression = 12;
+        radio->current = 19.5;
+        ui.meter_display = ui_ring_target(&ui);
+    }
     ui_render(&ui, vfo, pixels, NULL);
     FILE *file = fopen(path, "wb");
     if (!file) {
@@ -604,6 +627,10 @@ int main(int argc, char **argv) {
         return preview(&vfo, argv[2], 0);
     if (argc == 3 && strcmp(argv[1], "--preview-settings") == 0)
         return preview(&vfo, argv[2], 1);
+    if (argc == 3 && strcmp(argv[1], "--preview-rx") == 0)
+        return preview(&vfo, argv[2], 2);
+    if (argc == 3 && strcmp(argv[1], "--preview-tx") == 0)
+        return preview(&vfo, argv[2], 3);
 #ifdef VFO_DEVICE
     if (argc == 2 && strcmp(argv[1], "--check-system") == 0) {
         int major, minor, patch;
@@ -614,6 +641,6 @@ int main(int argc, char **argv) {
     if (argc == 1)
         return run_device(&vfo);
 #endif
-    fprintf(stderr, "Usage: %s [--preview FILE.ppm | --preview-settings FILE.ppm]\n", argv[0]);
+    fprintf(stderr, "Usage: %s [--preview | --preview-settings | --preview-rx | --preview-tx FILE.ppm]\n", argv[0]);
     return 2;
 }

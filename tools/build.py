@@ -113,9 +113,10 @@ def main():
         run(str(executable), "--preview", str(BUILD / "preview.ppm"))
         with Image.open(BUILD / "preview.ppm") as image:
             image.save(BUILD / "preview.png")
-        run(str(executable), "--preview-settings", str(BUILD / "settings.ppm"))
-        with Image.open(BUILD / "settings.ppm") as image:
-            image.save(BUILD / "settings.png")
+        for name in ("settings", "rx", "tx"):
+            run(str(executable), f"--preview-{name}", str(BUILD / f"{name}.ppm"))
+            with Image.open(BUILD / f"{name}.ppm") as image:
+                image.save(BUILD / f"{name}.png")
         print(BUILD / "preview.png")
 
 

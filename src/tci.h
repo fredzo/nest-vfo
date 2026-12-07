@@ -1,6 +1,7 @@
 #ifndef NEST_TCI_H
 #define NEST_TCI_H
 
+#include "ui.h"
 #include "vfo.h"
 #include <stddef.h>
 #include <stdint.h>
@@ -18,6 +19,7 @@ typedef struct {
     int ping_pending;
     int meter_valid, meter_dbm;
     double meter;
+    Radio radio;
     int64_t latest;
     int write_pending, confirmation_requested;
     char expected_accept[29];

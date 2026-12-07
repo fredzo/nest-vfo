@@ -92,6 +92,37 @@ int main(void) {
            rects[0].height < 80);
     puts("Partial redraw matches full redraw");
 
+    snprintf(ui.radio.model, sizeof ui.radio.model, "Icom IC-7300");
+    snprintf(ui.radio.mode, sizeof ui.radio.mode, "USB");
+    ui.radio.vfo = 'B';
+    ui.radio.filter = 1;
+    ui.radio.filter_width = 3000;
+    ui.radio.tuner = 1;
+    ui.radio.drive = 50;
+    assert(ui_render(&ui, &vfo, pixels, rects) > 0);
+    assert_matches_full(&ui, &vfo);
+    ui.radio.transmitting = ui.radio.tx_valid = 1;
+    ui.radio.power = 90;
+    ui.radio.swr = 1.2;
+    ui.radio.alc = 0.4;
+    ui.radio.compression = 10;
+    ui.radio.current = 15;
+    assert(ui_tick(&ui, 4240) == UI_REDRAW && ui.meter_display < ui_ring_target(&ui));
+    ui_tick(&ui, 6000);
+    assert(fabs(ui.meter_display - (-127 + 0.9 * 114)) < 0.01);
+    assert(ui_render(&ui, &vfo, pixels, rects) > 0);
+    assert(ring_pixel(95) != unlit_high && ring_pixel(110) == unlit_high);
+    assert_matches_full(&ui, &vfo);
+    vfo.step_index = 2;
+    assert(ui_render(&ui, &vfo, pixels, rects) > 0);
+    assert_matches_full(&ui, &vfo);
+    puts("Radio details, TX meters and Po ring partial redraw passed");
+    ui.radio.transmitting = 0;
+    ui_tick(&ui, 6020);
+    assert(ui.meter_display > -50 && ui.meter_display < -24);
+    ui_tick(&ui, 9000);
+    assert(ui.meter_display == ui.meter);
+
     ui.meter_dbm = 0;
     ui_render(&ui, &vfo, pixels, rects);
     assert(ring_pixel(20) == inactive);

@@ -36,7 +36,7 @@ class TciIntegration(unittest.TestCase):
         BUILD.mkdir(exist_ok=True)
         cls.executable = BUILD / "test-tci"
         subprocess.run(["gcc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
-                        "-Isrc", str(ROOT / "src" / "tci.c"), str(ROOT / "src" / "vfo.c"),
+                        "-Isrc", str(ROOT / "src" / "tci.c"), str(ROOT / "src" / "vfo.c"), str(ROOT / "src" / "ui.c"),
                         str(ROOT / "tests" / "tci_driver.c"), "-o", str(cls.executable),
                         "-ldl", "-lm"], cwd=ROOT, check=True)
 

@@ -14,8 +14,14 @@ void ui_clear_password(Ui *ui) {
     ui->password_length = 0;
 }
 
+void radio_reset(Radio *radio) {
+    *radio = (Radio){.squelch_open = -1, .filter = -1, .filter_width = -1, .split = -1, .tuner = -1,
+                     .drive = -1, .power = NAN, .swr = NAN, .alc = NAN, .compression = NAN, .current = NAN};
+}
+
 void ui_init(Ui *ui, int64_t now) {
     *ui = (Ui){.sleep_index = 2, .brightness_index = 2, .last_activity = now};
+    radio_reset(&ui->radio);
     snprintf(ui->ssid, sizeof ui->ssid, "Not connected");
     snprintf(ui->address, sizeof ui->address, "No IPv4 address");
     snprintf(ui->tci_status, sizeof ui->tci_status, "DISABLED");
@@ -283,16 +289,17 @@ unsigned ui_tick(Ui *ui, int64_t now) {
         return UI_REDRAW | UI_LIGHT;
     }
     unsigned actions = 0;
-    if (ui->meter_display != ui->meter) {
+    double target = ui_ring_target(ui);
+    if (ui->meter_display != target) {
         double elapsed = (double)(now - ui->meter_display_at);
         if (ui->asleep || ui->screen != UI_VFO || !ui->meter_valid || !ui->meter_dbm)
-            ui->meter_display = ui->meter;
-        else if (ui->meter_display < ui->meter)
-            ui->meter_display += (ui->meter - ui->meter_display) * (1 - exp(-elapsed / UI_METER_RISE_MS));
+            ui->meter_display = target;
+        else if (ui->meter_display < target)
+            ui->meter_display += (target - ui->meter_display) * (1 - exp(-elapsed / UI_METER_RISE_MS));
         else
-            ui->meter_display = fmax(ui->meter, ui->meter_display - elapsed * UI_METER_FALL_DB_S / 1000);
-        if (fabs(ui->meter_display - ui->meter) < 0.25)
-            ui->meter_display = ui->meter;
+            ui->meter_display = fmax(target, ui->meter_display - elapsed * UI_METER_FALL_DB_S / 1000);
+        if (fabs(ui->meter_display - target) < 0.25)
+            ui->meter_display = target;
         actions |= UI_REDRAW;
     }
     ui->meter_display_at = now;
@@ -302,6 +309,15 @@ unsigned ui_tick(Ui *ui, int64_t now) {
         actions |= UI_REDRAW;
     }
     return actions;
+}
+
+int ui_ring_tx(const Ui *ui) {
+    return ui->radio.transmitting && ui->radio.tx_valid && !isnan(ui->radio.power);
+}
+
+// Ring position in S-meter dBm; while transmitting, Po 0-100 W spans the full arc.
+double ui_ring_target(const Ui *ui) {
+    return ui_ring_tx(ui) ? -127 + fmax(0, fmin(1, ui->radio.power / 100)) * 114 : ui->meter;
 }
 
 void ui_meter(Ui *ui, int valid, int dbm, double value, int64_t now) {

@@ -2,7 +2,7 @@
 
 #include <stdio.h>
 
-const int vfo_steps[VFO_STEP_COUNT] = {1, 10, 100, 1000, 10000, 100000};
+const int vfo_steps[VFO_STEP_COUNT] = {10, 100, 250, 1000, 10000, 100000};
 
 void vfo_init(Vfo *vfo) {
     *vfo = (Vfo){.frequency = 7162000, .step_index = 3};
@@ -22,7 +22,14 @@ int vfo_turn(Vfo *vfo, int32_t counts, int counts_per_step) {
     vfo->ring_remainder -= (int64_t)counts;
     int64_t detents = vfo->ring_remainder / counts_per_step;
     vfo->ring_remainder %= counts_per_step;
-    int64_t next = vfo->frequency + detents * vfo_steps[vfo->step_index];
+    if (!detents)
+        return 0;
+    // Snap to the step grid: the first detent lands on the next multiple in the turn direction.
+    int64_t step = vfo_steps[vfo->step_index];
+    int64_t base = vfo->frequency / step * step;
+    if (detents < 0 && base != vfo->frequency)
+        base += step;
+    int64_t next = base + detents * step;
     if (next < VFO_MIN_HZ) {
         next = VFO_MIN_HZ;
         vfo->ring_remainder = 0;
@@ -47,7 +54,7 @@ void vfo_frequency_text(const Vfo *vfo, char text[16]) {
 }
 
 const char *vfo_step_text(const Vfo *vfo) {
-    static const char *labels[VFO_STEP_COUNT] = {"1 Hz", "10 Hz", "100 Hz", "1 kHz", "10 kHz", "100 kHz"};
+    static const char *labels[VFO_STEP_COUNT] = {"10 Hz", "100 Hz", "250 Hz", "1 kHz", "10 kHz", "100 kHz"};
     return labels[vfo->step_index];
 }
 

@@ -7,9 +7,10 @@ meet a standalone VFO built as the first step toward controlling real radios.
 
 ![VFO running on the actual Nest](assets/vfo.png)
 
-**Today:** local controls and a TCI client for frequency and S-meter.
-The ESP32 TCI server can provide a simulated radio; real radio control depends
-on its radio drivers. No CAT, PTT, or transmission is implemented in this Nest
+**Today:** local controls and a TCI client for frequency, S-meter and radio
+status (VFO, RX/TX, band, mode, squelch, filter, split, tuner, RF power, model
+and TX meters). The ESP32 TCI server provides an Icom IC-7300 bridge or a
+simulated radio. No CAT, PTT, or transmission is implemented in this Nest
 application.
 
 > Use a device dedicated to the VFO. This project replaces the thermostat
@@ -20,13 +21,15 @@ application.
 | Gesture | Action |
 | --- | --- |
 | Turn the ring | Increase / decrease the frequency |
-| Short press | Cycle the step: 1 Hz → 10 Hz → 100 Hz → 1 kHz → 10 kHz → 100 kHz |
+| Short press | Cycle the step: 10 Hz → 100 Hz → 250 Hz → 1 kHz → 10 kHz → 100 kHz |
 | Hold the button for 1 second | Open settings |
 | Ring + press in a menu | Select, then confirm |
 | Hold the button in a menu | Return to the VFO |
 | Ring or press while asleep | Wake without changing the frequency or step |
 
 Range: **100 kHz to 60 MHz**. Frequency and tuning step are saved.
+The last digit is always 0. Turning the ring snaps the digits below the current
+step to zero: with 250 Hz, the Hz part can only be 000, 250, 500 or 750.
 The VFO starts automatically, even without the Nest base.
 
 ## Settings at your fingertips
@@ -91,6 +94,22 @@ short ease and falls gradually like an LED VU meter. The current S-unit and a
 5-second peak hold are shown below the dBm value, and a violet marker shows the
 peak on the ring. It is inactive without a dBm reading. The frequency digit for
 the current step is underlined.
+
+### Radio status and TX meters
+
+![TX meters on the Nest (preview)](assets/vfo-tx.png)
+
+With the ESP32 server, the top of the screen shows the active VFO with a green
+RX / red TX badge, then band, a yellow mode badge and squelch, then filter
+(FIL1-3), filter width and split next to an IC-7300-style passband icon.
+A red TUNER badge (violet while tuning) sits under the frequency, with the RF
+power setting on the right, and the radio model is shown at the bottom.
+While transmitting, the radio status is replaced by Po, SWR, ALC, compression
+and drain current bars, and the ring follows Po (0-100 W over the full arc,
+with the same easing and fall-back) instead of the S-meter.
+These use ESP32 TCI extensions: `device`, `rig_vfo`, `rig_filter`,
+`rig_tuner`, `rig_squelch`, `drive`, `split_enable`, and `rig_tx_meters`
+enabled with `tx_sensors_enable:true,30;`.
 In `TCI ONLINE`, only `ONLINE` is green; `OFFLINE` and `ERROR` are red. Once TCI connects, Wi-Fi
 power save is turned off for low latency, which uses more battery off the base.
 Legacy `rx_smeter` is also supported, without an assumed unit, and expires after
@@ -133,7 +152,8 @@ If GCC is not already available, add its directory to `PATH`, for example:
 $env:Path = "D:\msys64\ucrt64\bin;" + $env:Path
 ```
 
-Previews are generated as `build\preview.png` and `build\settings.png`.
+Previews are generated as `build\preview.png`, `build\settings.png`,
+`build\rx.png` and `build\tx.png` (demo radio data).
 Pillow generates glyphs from Roboto Mono; Zig is installed through
 `requirements-dev.txt`, so no separate ARM toolchain is needed.
 

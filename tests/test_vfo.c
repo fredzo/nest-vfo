@@ -106,7 +106,7 @@ int main(void) {
     vfo_click(&vfo);
     assert(vfo.ring_remainder == 0);
     assert(vfo_turn(&vfo, -120, 120) == 1);
-    assert(vfo.frequency == 7171000);
+    assert(vfo.frequency == 7170000);
     for (unsigned i = 0; i < VFO_STEP_COUNT; i++)
         vfo_click(&vfo);
     assert(vfo.step_index == 4);
@@ -135,6 +135,17 @@ int main(void) {
     assert(strcmp(vfo_band(&vfo), "20m") == 0);
     assert(vfo_restore(&vfo, 12345000, 0) == 0);
     assert(strcmp(vfo_band(&vfo), "--") == 0);
+
+    assert(vfo_restore(&vfo, 7162130, 2) == 0 && strcmp(vfo_step_text(&vfo), "250 Hz") == 0);
+    assert(vfo_turn(&vfo, -120, 120) == 1 && vfo.frequency == 7162250);
+    assert(vfo_turn(&vfo, -120, 120) == 1 && vfo.frequency == 7162500);
+    assert(vfo_restore(&vfo, 7162130, 2) == 0);
+    assert(vfo_turn(&vfo, 120, 120) == 1 && vfo.frequency == 7162000);
+    assert(vfo_restore(&vfo, 7162130, 3) == 0);
+    assert(vfo_turn(&vfo, 240, 120) == 1 && vfo.frequency == 7161000);
+    assert(vfo_restore(&vfo, 7162135, 0) == 0);
+    assert(vfo_turn(&vfo, -120, 120) == 1 && vfo.frequency == 7162140);
+    puts("VFO step grid rounding (10 Hz .. 100 kHz, 250 Hz) passed");
     puts("VFO tuning and UI sleep/wake, long press, settings and password lifecycle: passed");
     return 0;
 }
