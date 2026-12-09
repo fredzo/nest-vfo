@@ -5,13 +5,15 @@
 A rooted Nest, a circular screen, and a ring that feels right at your fingertips:
 meet a standalone VFO built as the first step toward controlling real radios.
 
+[![Video: Nest VFO and ESP32 TCI server](https://img.youtube.com/vi/DkWFR3A6V00/hqdefault.jpg)](https://youtu.be/DkWFR3A6V00)
+
 ![VFO running on the actual Nest](assets/vfo.png)
 
 **Today:** local controls and a TCI client for frequency, S-meter and radio
 status (VFO, RX/TX, band, mode, squelch, filter, split, tuner, RF power, model
-and TX meters). The ESP32 TCI server provides an Icom IC-7300 bridge or a
-simulated radio. No CAT, PTT, or transmission is implemented in this Nest
-application.
+and TX meters). The [ESP32 TCI server](https://github.com/fredzo/esp32-tci-server)
+provides an Icom IC-7300 bridge or a simulated radio. No CAT, PTT, or
+transmission is implemented in this Nest application.
 
 > Use a device dedicated to the VFO. This project replaces the thermostat
 > interface and must not be used to control heating or cooling.
@@ -70,18 +72,20 @@ on the Nest afterward.
 ### TCI radio connection
 
 The client uses a plain WebSocket connection to the server's `/` path.
-TCI is disabled until an IPv4 address and TCP port are configured; the ESP32
-project currently defaults to port `40001`. After deploying the updated VFO:
+TCI is disabled until an IPv4 address and TCP port are configured; the
+[ESP32 TCI server project](https://github.com/fredzo/esp32-tci-server)
+currently defaults to port `40001`. After deploying the updated VFO:
 
 ```powershell
-.\.venv\Scripts\python.exe tools\deploy.py configure-tci --host $Nest --fingerprint $Fingerprint --tci-host 192.168.1.50 --tci-port 40001
+python tools\deploy.py configure-tci --host $Nest --fingerprint $Fingerprint --tci-host 192.168.1.50 --tci-port 40001
 ```
 
-Replace the example address with the ESP32's actual IPv4 address. This saves
-the endpoint on the Nest and restarts the VFO. To disable the client:
+Replace the example address with the [server's actual IPv4
+address](https://github.com/fredzo/esp32-tci-server). This saves the endpoint
+on the Nest and restarts the VFO. To disable the client:
 
 ```powershell
-.\.venv\Scripts\python.exe tools\deploy.py disable-tci --host $Nest --fingerprint $Fingerprint
+python tools\deploy.py disable-tci --host $Nest --fingerprint $Fingerprint
 ```
 
 The screen shows TCI status and the latest `rx_sensors` level in dBm, or `--`
@@ -99,15 +103,17 @@ the current step is underlined.
 
 ![TX meters on the Nest (preview)](assets/vfo-tx.png)
 
-With the ESP32 server, the top of the screen shows the active VFO with a green
-RX / red TX badge, then band, a yellow mode badge and squelch, then filter
+With the [ESP32 server](https://github.com/fredzo/esp32-tci-server), the top
+of the screen shows the active VFO with a green RX / red TX badge, then band,
+a yellow mode badge and squelch, then filter
 (FIL1-3), filter width and split next to an IC-7300-style passband icon.
 A red TUNER badge (violet while tuning) sits under the frequency, with the RF
 power setting on the right, and the radio model is shown at the bottom.
 While transmitting, the radio status is replaced by Po, SWR, ALC, compression
 and drain current bars, and the ring follows Po (0-100 W over the full arc,
 with the same easing and fall-back) instead of the S-meter.
-These use ESP32 TCI extensions: `device`, `rig_vfo`, `rig_filter`,
+These use [ESP32 TCI extensions](https://github.com/fredzo/esp32-tci-server):
+`device`, `rig_vfo`, `rig_filter`,
 `rig_tuner`, `rig_squelch`, `drive`, `split_enable`, and `rig_tx_meters`
 enabled with `tx_sensors_enable:true,30;`.
 In `TCI ONLINE`, only `ONLINE` is green; `OFFLINE` and `ERROR` are red. Once TCI connects, Wi-Fi
@@ -124,9 +130,11 @@ and resynchronization.
 
 `TCI ONLINE` means the server supplied a valid VFO frequency, not that a
 physical radio is confirmed connected. WebSocket traffic has no encryption or
-authentication: use a trusted network. The ESP32's simulated radio is not proof
-of interoperability with a physical radio. Frequency synchronization in both
-directions and S-meter display have been tested with the ESP32 simulator.
+authentication: use a trusted network. The
+[ESP32 server's simulated radio](https://github.com/fredzo/esp32-tci-server)
+is not proof of interoperability with a physical radio. Frequency
+synchronization in both directions and S-meter display have been tested with the
+[ESP32 simulator](https://github.com/fredzo/esp32-tci-server).
 
 ## Building on Windows
 
@@ -141,9 +149,9 @@ From the project root, in PowerShell:
 
 ```powershell
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
-.\.venv\Scripts\python.exe tools\build.py test
-.\.venv\Scripts\python.exe tools\build.py preview
+python -m pip install -r requirements-dev.txt
+python tools\build.py test
+python tools\build.py preview
 ```
 
 If GCC is not already available, add its directory to `PATH`, for example:
@@ -171,8 +179,8 @@ Enter **your** device address and **your** verified fingerprint:
 ```powershell
 $Nest = "192.168.1.50"
 $Fingerprint = "SHA256:REPLACE_WITH_VERIFIED_FINGERPRINT"
-.\.venv\Scripts\python.exe tools\deploy.py prepare --host $Nest --fingerprint $Fingerprint
-.\.venv\Scripts\python.exe tools\build.py arm
+python tools\deploy.py prepare --host $Nest --fingerprint $Fingerprint
+python tools\build.py arm
 ```
 
 The root password is requested in your local terminal and is not saved
@@ -197,9 +205,9 @@ without replacing glibc or libdbus.
 ## Deploying
 
 ```powershell
-.\.venv\Scripts\python.exe tools\deploy.py install --host $Nest --fingerprint $Fingerprint
-.\.venv\Scripts\python.exe tools\deploy.py status --host $Nest --fingerprint $Fingerprint
-.\.venv\Scripts\python.exe tools\deploy.py capture --host $Nest --fingerprint $Fingerprint
+python tools\deploy.py install --host $Nest --fingerprint $Fingerprint
+python tools\deploy.py status --host $Nest --fingerprint $Fingerprint
+python tools\deploy.py capture --host $Nest --fingerprint $Fingerprint
 ```
 
 Installation:
@@ -221,7 +229,7 @@ directly over SSH; the Nest does not need SFTP.
 ### Restoring the original application
 
 ```powershell
-.\.venv\Scripts\python.exe tools\deploy.py restore --host $Nest --fingerprint $Fingerprint
+python tools\deploy.py restore --host $Nest --fingerprint $Fingerprint
 ```
 
 This command stops the VFO and restores the backed-up configurations.
